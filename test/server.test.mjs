@@ -150,6 +150,11 @@ test("bridge serves the UI and maps the Codex protocol", async (context) => {
   assert.deepEqual(usage, { availableCount: 2, reset: { idempotencyKey: usage.reset.idempotencyKey, creditId: "fixture-reset-credit" } });
   assert.equal((await resetUsage(usage.reset, { "Sec-Fetch-Site": "cross-site" })).status, 403);
   assert.equal((await resetUsage({ idempotencyKey: "invalid" })).status, 400);
+  const mismatchedCredit = await resetUsage({ idempotencyKey: usage.reset.idempotencyKey, creditId: "stale-credit" });
+  assert.equal(mismatchedCredit.status, 400);
+  assert.deepEqual(await mismatchedCredit.json(), {
+    error: { code: "invalid_usage_reset", message: "Invalid usage reset request", retryable: false },
+  });
   assert.equal((await readUsage()).availableCount, 2);
   const retries = await Promise.all([resetUsage(usage.reset), resetUsage(usage.reset)]);
   for (const response of retries) assert.equal(response.status, 200);

@@ -83,17 +83,84 @@ test("changing conversations allows a new jump while the previous jump waits for
   const state = { historyCursor: "older", selectionVersion: 1 };
   const positions = [400, 800];
   let finishOlder;
-  const { view, targets } = navigation({ positions, scrollTop: 388, state, onLoadOlder: () => new Promise((resolve) => {
+  const { view, targets, elements } = navigation({ positions, scrollTop: 388, state, onLoadOlder: () => new Promise((resolve) => {
     finishOlder = resolve;
   }) });
   const stale = view.scrollToPreviousQuestion();
+  assert.equal(elements.scrollQuestion.disabled, true, "jump button is disabled while older history loads");
   state.selectionVersion += 1;
   state.historyCursor = null;
   positions.unshift(40);
+  view.updateScrollControls();
+  assert.equal(elements.scrollQuestion.disabled, false, "switching conversations re-enables jump button immediately");
   await view.scrollToPreviousQuestion();
   finishOlder();
   await stale;
+  assert.equal(elements.scrollQuestion.disabled, false);
   assert.deepEqual(targets.map(({ top }) => top), [28]);
+});
+
+test("usage reset clears pending state on deterministic 4xx rejection and ignores corrupt storage", async () => {
+  const storage = new Map([["codexBridge.pendingUsageReset", JSON.stringify("corrupt")]]);
+  const elements = {
+    usageAvailability: { textContent: "" },
+    usageFeedback: { textContent: "", classList: { toggle() {} } },
+    refreshUsage: { disabled: false },
+    resetUsage: { disabled: false, textContent: "" },
+    usageModal: { showModal() {} },
+  };
+  let attemptCount = 0;
+  let resetMode = "network";
+  const sentKeys = [];
+  const context = vm.createContext({
+    elements,
+    t,
+    window: { confirm: () => true },
+    closeActionDrawer() {},
+    sessionStorage: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: (key) => storage.delete(key),
+    },
+    api: async (path, options) => {
+      if (path === "/api/usage") {
+        attemptCount += 1;
+        return { availableCount: 1, reset: { idempotencyKey: `key-${attemptCount}`, creditId: "credit-1" } };
+      }
+      const body = JSON.parse(options.body);
+      sentKeys.push(body.idempotencyKey);
+      if (resetMode === "network") {
+        throw Object.assign(new Error("timeout"), { bridgeError: { code: "timeout", retryable: true } });
+      }
+      if (resetMode === "rejected") {
+        throw Object.assign(new Error("Invalid usage reset request"), {
+          status: 400,
+          bridgeError: { code: "invalid_usage_reset", retryable: false },
+        });
+      }
+      return { outcome: "reset" };
+    },
+  });
+  vm.runInContext(app.slice(app.indexOf("const USAGE_RESET_STORAGE_KEY"), app.indexOf("function statusRows(")), context);
+  await context.loadUsage();
+  assert.equal(elements.resetUsage.textContent, t("usage.title"), "corrupt storage does not force retry mode");
+
+  await context.resetUsage();
+  assert.equal(elements.usageFeedback.textContent, t("usage.unknown"));
+  assert.equal(elements.resetUsage.textContent, t("usage.retry"), "retryable failure keeps the pending attempt");
+  assert.ok(storage.has("codexBridge.pendingUsageReset"));
+
+  resetMode = "rejected";
+  await context.resetUsage();
+  assert.deepEqual(sentKeys, ["key-1", "key-1"], "retry reuses the original idempotency key");
+  assert.equal(elements.usageFeedback.textContent, t("usage.resetFailed"));
+  assert.equal(elements.resetUsage.textContent, t("usage.title"), "deterministic 4xx rejection clears stuck retry mode");
+  assert.equal(storage.has("codexBridge.pendingUsageReset"), false);
+
+  resetMode = "ok";
+  await context.resetUsage();
+  assert.equal(sentKeys.at(-1), "key-3", "next attempt uses the refreshed idempotency key");
+  assert.equal(elements.usageFeedback.textContent, t("usage.reset"));
 });
 
 test("loading older turns ignores a stale response and uses the current viewport for prepending", async () => {

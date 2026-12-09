@@ -195,6 +195,13 @@ async function usageRequest(method, params) {
         code: "usage_reset_unsupported",
       });
     }
+    if (error?.code === -32602) {
+      throw new BridgeError("Invalid usage reset request", {
+        status: 400,
+        code: "invalid_usage_reset",
+        retryable: false,
+      });
+    }
     throw rpcFailure(error);
   }
 }

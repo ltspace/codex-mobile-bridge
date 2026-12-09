@@ -346,6 +346,37 @@ test("clearing search restores loaded pages, the visible row and the pagination 
   assert.equal(state.threads.length, 64);
 });
 
+test("preserveLoaded refresh acquires a new pagination cursor when a single-page list grows, without re-adding one after all pages loaded", async () => {
+  let threads = Array.from({ length: 20 }, (_, index) => ({ id: `t-${index}`, name: `Thread ${index}` }));
+  const { context, state } = browserFixture(async (path) => {
+    const url = new URL(path, "http://bridge");
+    if (url.pathname === "/api/pinned-threads") return { data: [] };
+    const cursor = url.searchParams.get("cursor");
+    const start = cursor ? threads.findIndex((thread) => thread.id === cursor) + 1 : 0;
+    return {
+      data: threads.slice(start, start + 30),
+      nextCursor: start + 30 < threads.length ? threads[start + 29].id : null,
+    };
+  });
+  await context.loadThreads();
+  assert.equal(state.threads.length, 20);
+  assert.equal(state.threadsCursor, null);
+
+  threads = [
+    ...Array.from({ length: 15 }, (_, index) => ({ id: `new-${index}`, name: `New ${index}` })),
+    ...threads,
+  ];
+  await context.loadThreads({ refresh: true, preserveLoaded: true });
+  assert.equal(state.threadsCursor, threads[29].id, "single-page refresh picks up the newly available nextCursor");
+
+  await context.loadThreads({ append: true });
+  assert.equal(state.threads.length, 35);
+  assert.equal(state.threadsCursor, null, "all pages are now loaded");
+
+  await context.loadThreads({ refresh: true, preserveLoaded: true });
+  assert.equal(state.threadsCursor, null, "multi-page list with all pages loaded does not resurrect nextCursor");
+});
+
 test("a new page can still show history while the older bridge awaits restart", async () => {
   const { context, state } = browserFixture(async (url) => {
     if (url.startsWith("/api/pinned-threads?")) throw Object.assign(new Error("Not found"), { status: 404 });

@@ -551,8 +551,18 @@ async function loadThreads({ append = false, preserveSelection = true, refresh =
     const merged = new Map([...(append ? state.threads : pinned), ...incoming].map((thread) => [thread.id, thread]));
     if (keepPages && !append) {
       const oldPins = new Set(state.pinnedThreadIds);
+      let oldUnpinned = 0;
+      let retainedExtra = false;
       for (const thread of state.threads) {
-        if (!merged.has(thread.id) && !oldPins.has(thread.id)) merged.set(thread.id, thread);
+        if (oldPins.has(thread.id)) continue;
+        oldUnpinned += 1;
+        if (!merged.has(thread.id)) {
+          merged.set(thread.id, thread);
+          retainedExtra = true;
+        }
+      }
+      if (!retainedExtra || (!state.threadsCursor && oldUnpinned <= THREAD_PAGE_SIZE)) {
+        state.threadsCursor = result.nextCursor || null;
       }
     } else state.threadsCursor = result.nextCursor || null;
     if (!append) state.pinnedThreadIds = pinned.map((thread) => thread.id);
@@ -1422,10 +1432,18 @@ async function createThread(event) {
 }
 
 const USAGE_RESET_STORAGE_KEY = "codexBridge.pendingUsageReset";
-let pendingUsageReset = null;
-try {
-  pendingUsageReset = JSON.parse(sessionStorage.getItem(USAGE_RESET_STORAGE_KEY));
-} catch {}
+function readPendingUsageReset() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(USAGE_RESET_STORAGE_KEY));
+    if (saved && typeof saved === "object" && typeof saved.idempotencyKey === "string" && saved.idempotencyKey) {
+      return saved.creditId === undefined
+        ? { idempotencyKey: saved.idempotencyKey }
+        : { idempotencyKey: saved.idempotencyKey, creditId: saved.creditId };
+    }
+  } catch {}
+  return null;
+}
+let pendingUsageReset = readPendingUsageReset();
 let usageSnapshot = null;
 let usageBusy = false;
 let usageAvailability = "usage.loading";
@@ -1493,7 +1511,12 @@ async function resetUsage() {
       renderUsage();
       return;
     }
-    usageFeedback = "usage.unknown";
+    if (error.status >= 400 && error.status < 500 && error.bridgeError?.retryable === false) {
+      finishUsageReset();
+      usageFeedback = "usage.resetFailed";
+    } else {
+      usageFeedback = "usage.unknown";
+    }
   }
   usageBusy = false;
   await loadUsage();

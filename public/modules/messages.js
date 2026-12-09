@@ -170,6 +170,9 @@ export function createMessageView({ elements, state, toast, onLoadOlder, onLoadD
   function updateScrollControls() {
     elements.scrollBottom.classList.toggle("hidden", isNearBottom());
     elements.scrollQuestion.classList.toggle("hidden", !state.historyCursor && !previousQuestion());
+    const busy = jumpingSelectionVersion !== null && jumpingSelectionVersion === state.selectionVersion;
+    elements.scrollQuestion.disabled = busy;
+    elements.scrollQuestion.setAttribute?.("aria-busy", String(busy));
   }
 
   async function scrollToPreviousQuestion() {
@@ -180,6 +183,7 @@ export function createMessageView({ elements, state, toast, onLoadOlder, onLoadD
       let question = previousQuestion();
       while (!question && state.historyCursor && !state.historyLoading && onLoadOlder) {
         const cursor = state.historyCursor;
+        updateScrollControls();
         await onLoadOlder();
         if (selectionVersion !== state.selectionVersion) return;
         question = previousQuestion();
